@@ -62,6 +62,70 @@ function normalize(v: Float32Array): { vertices: Float32Array; size: Oriented["s
   };
 }
 
+/**
+ * How flat each side of a solid is: the share of its outline (0 to 1) that sits at one height,
+ * seen from above and from below. A flat back is close to 1; a carved face is much lower.
+ */
+export function flatShares(v: Float32Array): { top: number; bottom: number } {
+  const { min, max } = bboxFromVertices(v);
+  const depth = max[2] - min[2];
+  const res = Math.max(max[0] - min[0], max[1] - min[1]) / 300;
+  if (!(depth > 0) || !(res > 0)) return { top: 1, bottom: 1 };
+  const w = Math.floor((max[0] - min[0]) / res) + 1;
+  const h = Math.floor((max[1] - min[1]) / res) + 1;
+  const hi = new Float32Array(w * h).fill(-Infinity);
+  const lo = new Float32Array(w * h).fill(Infinity);
+  // Sample at pixel centres only, so side walls and stray edges don't count as surface.
+  for (let t = 0; t + 8 < v.length; t += 9) {
+    const ax = (v[t] - min[0]) / res - 0.5,
+      ay = (v[t + 1] - min[1]) / res - 0.5,
+      az = v[t + 2];
+    const bx = (v[t + 3] - min[0]) / res - 0.5,
+      by = (v[t + 4] - min[1]) / res - 0.5,
+      bz = v[t + 5];
+    const cx = (v[t + 6] - min[0]) / res - 0.5,
+      cy = (v[t + 7] - min[1]) / res - 0.5,
+      cz = v[t + 8];
+    const i0 = Math.max(0, Math.ceil(Math.min(ax, bx, cx)));
+    const i1 = Math.min(w - 1, Math.floor(Math.max(ax, bx, cx)));
+    const j0 = Math.max(0, Math.ceil(Math.min(ay, by, cy)));
+    const j1 = Math.min(h - 1, Math.floor(Math.max(ay, by, cy)));
+    if (i0 > i1 || j0 > j1) continue;
+    const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (Math.abs(area) < 1e-12) continue;
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const w0 = ((bx - i) * (cy - j) - (by - j) * (cx - i)) / area;
+        const w1 = ((cx - i) * (ay - j) - (cy - j) * (ax - i)) / area;
+        const w2 = 1 - w0 - w1;
+        if (w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6) continue;
+        const z = w0 * az + w1 * bz + w2 * cz;
+        const k = j * w + i;
+        if (z > hi[k]) hi[k] = z;
+        if (z < lo[k]) lo[k] = z;
+      }
+    }
+  }
+  const share = (side: Float32Array) => {
+    const bins = new Uint32Array(202); // each 0.5% of the depth, plus a spare at the end
+    let n = 0;
+    for (const z of side) {
+      if (!Number.isFinite(z)) continue;
+      bins[Math.max(0, Math.min(200, Math.floor(((z - min[2]) / depth) * 200)))]++;
+      n++;
+    }
+    // Two neighbouring bins together, so a flat side on the line between them still counts.
+    let best = 0;
+    for (let b = 0; b <= 200; b++) best = Math.max(best, bins[b] + bins[b + 1]);
+    return n > 0 ? best / n : 1;
+  };
+  return { top: share(hi), bottom: share(lo) };
+}
+
+/** The top must be at least this flat, and the underside at most this flat, to flip a solid. */
+const FLAT_BACK = 0.9;
+const CARVED_FACE = 0.75;
+
 export function orientForCarving(raw: Float32Array): Oriented {
   const bb = bboxFromVertices(raw);
   const ext = [bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]];
@@ -70,7 +134,8 @@ export function orientForCarving(raw: Float32Array): Oriented {
   const order: [number, number, number] = thin === 2 ? [0, 1, 2] : thin === 0 ? [1, 2, 0] : [2, 0, 1];
   let v = permute(raw, order, false);
   let note: string | null = thin === 2 ? null : "Turned the model so its carved face points up.";
-  // A one-sided relief has a clear facing; a closed solid sums to ~0 and is left as is.
+  // A one-sided relief has a clear facing. A closed solid sums to ~0 (front and back cancel out),
+  // so look for its flat back instead, and leave it as is unless that is clearly on top.
   const facing = upFacing(v);
   let total = 0;
   for (let t = 0; t + 8 < v.length; t += 9) {
@@ -80,7 +145,12 @@ export function orientForCarving(raw: Float32Array): Oriented {
       by = v[t + 7] - v[t + 1];
     total += Math.abs(ax * by - ay * bx);
   }
-  if (total > 0 && facing < -0.2 * total) {
+  let faceDown = total > 0 && facing < -0.2 * total;
+  if (total > 0 && Math.abs(facing) <= 0.2 * total) {
+    const flat = flatShares(v);
+    faceDown = flat.top >= FLAT_BACK && flat.bottom <= CARVED_FACE;
+  }
+  if (faceDown) {
     v = permute(v, [0, 1, 2], true);
     note = "Flipped the model so its carved face points up.";
   }
@@ -98,6 +168,21 @@ export function rotate90(o: Oriented): Oriented {
     out[i + 2] = v[i + 2];
   }
   return { ...normalize(out), note: o.note };
+}
+
+/**
+ * Turn the design over, like turning a page: the other side faces up, the top stays at the top,
+ * and nothing is mirrored. `turned` says whether `o` is shown turned 90° (see rotate90), so the
+ * page turns around the board's front-to-back line either way. Flipping twice undoes it.
+ */
+export function flipOver(o: Oriented, turned: boolean): Oriented {
+  const out = new Float32Array(o.vertices.length);
+  for (let i = 0; i < out.length; i += 3) {
+    out[i] = turned ? o.vertices[i] : -o.vertices[i];
+    out[i + 1] = turned ? -o.vertices[i + 1] : o.vertices[i + 1];
+    out[i + 2] = -o.vertices[i + 2];
+  }
+  return { ...normalize(out), note: "You flipped the model over." };
 }
 
 export type Board = { widthMm: number; lengthMm: number; thicknessMm: number };

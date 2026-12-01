@@ -18,8 +18,9 @@ The home page walks through five steps: **choose an STL → board size and wood 
 → toolpaths (made automatically) → carve**. It is built for one-bit relief carving (icons,
 crosses, plaques) on a 3018-PROVer.
 
-- **Smart file handling:** the carved face is turned to point up automatically, the design is
-  turned 90° when that fits it bigger, and "largest that fits" respects width, length and thickness.
+- **Smart file handling:** the carved face is turned to point up automatically (on a solid model,
+  the clearly flat side is the back; **Flip over** turns it by hand), the design is turned 90° when
+  that fits it bigger, and "largest that fits" respects width, length and thickness.
 - **One continuous carve:** shallow roughing layers, then the detail pass, in a single program,
   so there is no re-zeroing between files. Toolpaths account for the bit's real shape.
 - **Machine control built in:** connect over USB (Chrome/Chromium), automatic settings check,

@@ -6,6 +6,7 @@ import {
   EDGE_ALLOWANCE_MM,
   EXTRA_DEPTH_MM,
   fitProblems,
+  flipOver,
   largestScale,
   MACHINE_TRAVEL,
   orientForCarving,
@@ -56,7 +57,14 @@ function loadPrefs(): Prefs {
   }
 }
 
-type Design = { name: string; base: Oriented; turned: boolean; autoTurned: boolean };
+type Design = {
+  /** New for every file loaded and every flip, so toolpaths made for another model are never used. */
+  id: number;
+  name: string;
+  base: Oriented;
+  turned: boolean;
+  autoTurned: boolean;
+};
 
 type Toolpaths =
   | { kind: "idle" }
@@ -108,6 +116,7 @@ export function SimpleCarve() {
   const learned = useSyncExternalStore(noopSubscribe, () => loadFactor()?.factor ?? 0, () => 0);
   const factor = learned || 1;
   const [design, setDesign] = useState<Design | null>(null);
+  const nextDesignId = useRef(1);
   const [fileError, setFileError] = useState<string | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
   /** Design height (front-to-back on the board) in mm; null = "largest that fits". */
@@ -148,7 +157,7 @@ export function SimpleCarve() {
 
   // Everything that changes the program, except the finish (so other finishes can be compared).
   const baseKey = design && sized && settings
-    ? [design.name, design.turned, sized.x.toFixed(2), sized.y.toFixed(2), JSON.stringify(prefs.board), JSON.stringify({ ...settings.params, finish: undefined, resMm: undefined }), JSON.stringify(settings.bit), JSON.stringify(baseMotion), original].join("|")
+    ? [design.id, design.name, design.turned, sized.x.toFixed(2), sized.y.toFixed(2), JSON.stringify(prefs.board), JSON.stringify({ ...settings.params, finish: undefined, resMm: undefined }), JSON.stringify(settings.bit), JSON.stringify(baseMotion), original].join("|")
     : null;
   const key = baseKey ? `${baseKey}|${prefs.finish}` : null;
 
@@ -287,7 +296,7 @@ export function SimpleCarve() {
       // Turn it 90° on the board if that lets it be carved bigger.
       const turned = rotate90(base);
       const autoTurned = largestScale(turned.size, prefs.board) > largestScale(base.size, prefs.board) * 1.02;
-      setDesign({ name: f.name.replace(/\.stl$/i, ""), base, turned: autoTurned, autoTurned });
+      setDesign({ id: nextDesignId.current++, name: f.name.replace(/\.stl$/i, ""), base, turned: autoTurned, autoTurned });
       setHeightMm(null);
       setTp({ kind: "idle" });
     } catch (e) {
@@ -296,6 +305,12 @@ export function SimpleCarve() {
     } finally {
       setLoadingFile(false);
     }
+  };
+
+  // Same size either way, so the chosen height stays. The new id makes the toolpaths again.
+  const flipDesign = () => {
+    if (!design) return;
+    setDesign({ ...design, id: nextDesignId.current++, base: flipOver(design.base, design.turned) });
   };
 
   const setBoard = (patch: Partial<Board>) => setPrefs((p) => ({ ...p, board: { ...p.board, ...patch } }));
@@ -421,6 +436,14 @@ export function SimpleCarve() {
                       className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-slate-200"
                     >
                       Turn 90°
+                    </button>
+                    <button
+                      type="button"
+                      onClick={flipDesign}
+                      title="Carve the other side of the model. Nothing is mirrored."
+                      className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-slate-200"
+                    >
+                      Flip over
                     </button>
                   </div>
                   <p className="text-xs text-slate-400">
@@ -561,6 +584,16 @@ export function SimpleCarve() {
                     pushOff={PUSH_OFF[speed]}
                     label="What your bit will carve (estimate)"
                   />
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                  Blank, or showing the back?
+                  <button
+                    type="button"
+                    onClick={flipDesign}
+                    className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-slate-200"
+                  >
+                    Flip over
+                  </button>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <ReliefPreview
