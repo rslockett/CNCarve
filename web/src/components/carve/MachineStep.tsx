@@ -21,10 +21,23 @@ type Props = {
         bit: BitShape;
         area: { minX: number; maxX: number; minY: number; maxY: number };
         timeline: number[];
+        sizeMm?: { x: number; y: number };
         speed?: SpeedSettings | null;
       })
     | null;
+  /** Formats a length in the units chosen in step 2. */
+  fmt: (mm: number) => string;
 };
+
+function FinishedSize({ size, fmt }: { size: { x: number; y: number } | undefined; fmt: Props["fmt"] }) {
+  if (!size) return null;
+  return (
+    <p className="mt-1 text-sm text-slate-200">
+      Finished size: <strong className="text-white">{fmt(size.y)}</strong> front to back ×{" "}
+      <strong className="text-white">{fmt(size.x)}</strong> left to right
+    </p>
+  );
+}
 
 const DEFAULT_BIT: BitShape = { type: "vee", halfAngleDeg: 10, tipDiameterMm: 0.1, diameterMm: 3.175 };
 
@@ -66,7 +79,7 @@ function minutesDone(job: { sections: { start: number }[]; sectionMinutes: numbe
   return done;
 }
 
-export function MachineStep({ machine, job }: Props) {
+export function MachineStep({ machine, job, fmt }: Props) {
   const s: MachineState = useSyncExternalStore(machine.subscribe, machine.getState, machine.getState);
   // USB support can only be known in the browser; the server render assumes it's there.
   const supported = useSyncExternalStore(noopSubscribe, () => machine.isSupported(), () => true);
@@ -153,6 +166,7 @@ export function MachineStep({ machine, job }: Props) {
             est > 0 &&
             sectionMinutes && <p className="mt-1.5 text-xs text-slate-400">About {minutesText(est - done)} left</p>
           )}
+          <FinishedSize size={carve?.sizeMm} fmt={fmt} />
         </div>
         {s.notice && <p className={`rounded-xl border p-3 text-sm ${TONE[s.notice.tone]}`}>{s.notice.text}</p>}
         <CarveControls machine={machine} s={s} size="large" />
@@ -365,6 +379,7 @@ export function MachineStep({ machine, job }: Props) {
         </Row>
 
         <Row n={5} done={false} title="Carve">
+          <FinishedSize size={job?.sizeMm} fmt={fmt} />
           {ready && (
             <>
               {!job ? (
@@ -393,6 +408,7 @@ export function MachineStep({ machine, job }: Props) {
                         spindleS: job.spindleS,
                         bit: job.bit,
                         area: job.area,
+                        sizeMm: job.sizeMm,
                         timeline: job.timeline,
                         speed: job.speed ?? undefined,
                       })

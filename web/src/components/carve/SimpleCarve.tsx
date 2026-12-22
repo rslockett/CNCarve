@@ -11,6 +11,7 @@ import {
   MACHINE_TRAVEL,
   orientForCarving,
   rotate90,
+  shouldStartTurned,
   type Board,
   type Oriented,
 } from "@/lib/relief/fit";
@@ -66,6 +67,12 @@ type Design = {
   autoTurned: boolean;
 };
 
+/** How big to carve: the STL's own size (1 unit = 1 mm), filling the board, or a size typed in. */
+type Sizing = { kind: "actual" } | { kind: "fit" } | { kind: "custom"; scale: number };
+
+/** An STL smaller than this was probably saved in inches or metres, not mm. */
+const TINY_MM = 12;
+
 type Toolpaths =
   | { kind: "idle" }
   | { kind: "running"; fraction: number; label: string }
@@ -119,8 +126,7 @@ export function SimpleCarve() {
   const nextDesignId = useRef(1);
   const [fileError, setFileError] = useState<string | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
-  /** Design height (front-to-back on the board) in mm; null = "largest that fits". */
-  const [heightMm, setHeightMm] = useState<number | null>(null);
+  const [sizing, setSizing] = useState<Sizing>({ kind: "actual" });
   const [tp, setTp] = useState<Toolpaths>({ kind: "idle" });
   const workerRef = useRef<Worker | null>(null);
 
@@ -129,7 +135,7 @@ export function SimpleCarve() {
 
   const oriented = design ? (design.turned ? rotate90(design.base) : design.base) : null;
   const maxScale = oriented ? largestScale(oriented.size, prefs.board) : 0;
-  const scale = oriented ? (heightMm === null ? maxScale : heightMm / oriented.size.y) : 0;
+  const scale = !oriented ? 0 : sizing.kind === "fit" ? maxScale : sizing.kind === "custom" ? sizing.scale : 1;
   const sized = oriented && scale > 0
     ? { x: oriented.size.x * scale, y: oriented.size.y * scale, z: oriented.size.z * scale }
     : null;
@@ -271,6 +277,7 @@ export function SimpleCarve() {
         bitLabel: current.bitLabel,
         spindleS: current.spindleS,
         bit: current.bit,
+        sizeMm: sized ? { x: sized.x, y: sized.y } : undefined,
         area: {
           minX: current.result.summary.workMinX,
           maxX: current.result.summary.workMaxX,
@@ -293,11 +300,9 @@ export function SimpleCarve() {
       const raw = parseBinaryStl(buf);
       if (raw.length < 9) throw new Error("The file has no triangles in it.");
       const base = orientForCarving(raw);
-      // Turn it 90° on the board if that lets it be carved bigger.
-      const turned = rotate90(base);
-      const autoTurned = largestScale(turned.size, prefs.board) > largestScale(base.size, prefs.board) * 1.02;
+      const autoTurned = shouldStartTurned(base.size, rotate90(base).size, prefs.board);
       setDesign({ id: nextDesignId.current++, name: f.name.replace(/\.stl$/i, ""), base, turned: autoTurned, autoTurned });
-      setHeightMm(null);
+      setSizing({ kind: "actual" });
       setTp({ kind: "idle" });
     } catch (e) {
       setDesign(null);
@@ -406,33 +411,55 @@ export function SimpleCarve() {
             n={3}
             title="Size on the board"
             done={step3}
-            summary={sized ? `${fmt(sized.x)} wide × ${fmt(sized.y)} tall, ${fmt(sized.z)} deep` : undefined}
             open={step1 && step2}
+            keepOpen
           >
             {oriented && sized && (
               <div className="flex flex-wrap items-start gap-5">
                 <BoardDiagram board={prefs.board} design={sized} />
                 <div className="min-w-[12rem] flex-1 space-y-3">
-                  <NumberField
-                    label="Height of the carving (front to back)"
-                    mm={sized.y}
-                    units={u}
-                    onChange={(v) => setHeightMm(v)}
-                  />
+                  <div className="rounded-xl border border-teal-500/40 bg-teal-950/30 p-3">
+                    <p className="text-xs font-medium text-teal-200">Size of the finished carving</p>
+                    <dl className="mt-1 grid grid-cols-2 gap-3">
+                      <div>
+                        <dt className="text-xs text-slate-400">Front to back</dt>
+                        <dd className="text-xl font-semibold text-white">{fmt(sized.y)}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-slate-400">Left to right</dt>
+                        <dd className="text-xl font-semibold text-white">{fmt(sized.x)}</dd>
+                      </div>
+                    </dl>
+                    <p className="mt-1 text-xs text-slate-400">
+                      {Math.abs(scale - 1) < 0.0005
+                        ? "The STL's actual size."
+                        : `${(scale * 100).toFixed(0)}% of the STL's actual size.`}{" "}
+                      Carved {fmt(sized.z + EXTRA_DEPTH_MM)} deep.
+                      {design?.autoTurned && design.turned && " Turned 90° to suit the board."}
+                    </p>
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => setHeightMm(null)}
-                      className={`rounded-lg px-3 py-1.5 text-xs ${heightMm === null ? "bg-teal-700 text-white" : "border border-white/15 text-slate-200"}`}
+                      onClick={() => setSizing({ kind: "actual" })}
+                      aria-pressed={sizing.kind === "actual"}
+                      className={`rounded-lg border px-3 py-1.5 text-xs ${sizing.kind === "actual" ? "border-teal-700 bg-teal-700 text-white" : "border-white/15 text-slate-200"}`}
                     >
-                      Largest that fits
+                      Actual size
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setDesign({ ...design!, turned: !design!.turned });
-                        setHeightMm(null);
-                      }}
+                      onClick={() => setSizing({ kind: "fit" })}
+                      disabled={maxScale <= 0}
+                      aria-pressed={sizing.kind === "fit"}
+                      title="The biggest size that fits your board"
+                      className={`rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40 ${sizing.kind === "fit" ? "border-teal-700 bg-teal-700 text-white" : "border-white/15 text-slate-200"}`}
+                    >
+                      Fit to board
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDesign({ ...design!, turned: !design!.turned })}
                       className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-slate-200"
                     >
                       Turn 90°
@@ -446,15 +473,28 @@ export function SimpleCarve() {
                       Flip over
                     </button>
                   </div>
-                  <p className="text-xs text-slate-400">
-                    {fmt(sized.x)} wide × {fmt(sized.y)} tall, carved {fmt(sized.z + EXTRA_DEPTH_MM)} deep.
-                    {design?.autoTurned && design.turned && " Turned 90° so it fits bigger."}
-                  </p>
+                  <NumberField
+                    label="Or type a size (front to back)"
+                    mm={sized.y}
+                    units={u}
+                    onChange={(v) => setSizing({ kind: "custom", scale: v / oriented.size.y })}
+                  />
+                  {sizing.kind === "actual" && Math.max(sized.x, sized.y) < TINY_MM && (
+                    <p className="text-sm text-amber-200">
+                      This STL is very small. It may have been saved in inches instead of mm: type the size you want, or
+                      use Fit to board.
+                    </p>
+                  )}
                   {problems.map((p) => (
                     <p key={p} className="text-sm text-amber-200">
                       {p}
                     </p>
                   ))}
+                  {problems.length > 0 && maxScale > 0 && sizing.kind !== "fit" && (
+                    <p className="text-sm text-slate-300">
+                      Use Fit to board, type a smaller size, or change the board in step 2.
+                    </p>
+                  )}
                   {maxScale <= 0 && <p className="text-sm text-amber-200">The board is too small to carve on.</p>}
                 </div>
               </div>
@@ -648,7 +688,7 @@ export function SimpleCarve() {
           </Card>
 
           <Card n={5} title="Carve" done={false} open>
-            <MachineStep machine={machine} job={step4 ? job : null} />
+            <MachineStep machine={machine} job={step4 ? job : null} fmt={fmt} />
           </Card>
         </div>
       </div>
@@ -670,6 +710,7 @@ function Card({
   done,
   summary,
   open = true,
+  keepOpen = false,
   children,
 }: {
   n: number;
@@ -677,10 +718,12 @@ function Card({
   done: boolean;
   summary?: string;
   open?: boolean;
+  /** Stay unfolded when done. */
+  keepOpen?: boolean;
   children: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const showBody = open && (!done || expanded || n >= 4);
+  const showBody = open && (!done || expanded || keepOpen || n >= 4);
   return (
     <section className={`rounded-2xl border bg-slate-900/70 p-4 ${open ? "border-white/10" : "border-white/5 opacity-50"}`}>
       <div className="flex items-center gap-3">
@@ -693,7 +736,7 @@ function Card({
           <h2 className="text-base font-semibold text-white">{title}</h2>
           {done && summary && !showBody && <p className="truncate text-xs text-slate-400">{summary}</p>}
         </div>
-        {done && open && n < 4 && (
+        {done && open && !keepOpen && n < 4 && (
           <button type="button" onClick={() => setExpanded((x) => !x)} className="text-xs text-slate-400 underline">
             {expanded ? "Done" : "Change"}
           </button>

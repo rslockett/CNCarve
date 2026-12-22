@@ -1,8 +1,8 @@
 /**
  * Get any relief STL ready to carve without asking the user anything:
  *  - the thinnest side becomes the carving depth (Z), with the carved face pointing up;
- *  - the design is turned 90° on the board when that lets it be carved bigger;
- *  - "largest that fits" respects the board's width, length and thickness.
+ *  - it starts at the STL's own size (1 unit = 1 mm), turned 90° on the board only when it needs to be;
+ *  - "fit to board" respects the board's width, length and thickness.
  */
 
 import { bboxFromVertices } from "../stl";
@@ -206,6 +206,19 @@ export function fitProblems(size: Oriented["size"], scale: number, board: Board,
   if (l > board.lengthMm + 1e-6) out.push(`It needs a board at least ${fmt(l)} long.`);
   if (d > board.thicknessMm + 1e-6) out.push(`It needs a board at least ${fmt(d)} thick.`);
   return out;
+}
+
+/**
+ * Whether to start with the design turned 90°. At its own size it is turned only if it doesn't
+ * fit the board as it is and does fit turned. If it fits neither way it has to be made smaller,
+ * so it is turned when that lets it be carved bigger.
+ */
+export function shouldStartTurned(base: Oriented["size"], turned: Oriented["size"], board: Board): boolean {
+  const asIs = largestScale(base, board),
+    onSide = largestScale(turned, board);
+  if (asIs >= 1) return false;
+  if (onSide >= 1) return true;
+  return onSide > asIs * 1.02;
 }
 
 /** 3018-PROVer travel; anything bigger can't be carved in one go. */
