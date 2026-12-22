@@ -19,8 +19,10 @@ The home page walks through five steps: **choose an STL → board size and wood 
 crosses, plaques) on a 3018-PROVer.
 
 - **Smart file handling:** the carved face is turned to point up automatically (on a solid model,
-  the clearly flat side is the back; **Flip over** turns it by hand), the design is turned 90° when
-  that fits it bigger, and "largest that fits" respects width, length and thickness.
+  the clearly flat side is the back; **Flip over** turns it by hand), and the design starts at
+  the STL's **actual size** (1 unit = 1 mm). **Fit to board** makes it the biggest that fits the
+  width, length and thickness, or you can type a size. The finished size (front to back, left to
+  right) is always shown.
 - **One continuous carve:** shallow roughing layers, then the detail pass, in a single program,
   so there is no re-zeroing between files. Toolpaths account for the bit's real shape.
 - **Machine control built in:** connect over USB (Chrome/Chromium), automatic settings check,
